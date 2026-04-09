@@ -23,7 +23,7 @@ This project ingests knowledge from multiple sources (PDF, Wiki markdown, Postgr
 - Java 17
 - Spring Boot 3.5.x (snapshot in this repo)
 - Spring AI 1.1.2
-- OpenAI Embeddings + Chat Model via Spring AI starter
+- Ollama local Embeddings + Chat Model via Spring AI starter
 - Redis Stack (vector search)
 - PostgreSQL
 - PDFBox (PDF parsing)
@@ -34,34 +34,7 @@ This project ingests knowledge from multiple sources (PDF, Wiki markdown, Postgr
 
 ## High-Level Architecture
 
-```mermaid
-flowchart LR
-  A[PDF files data/pdfs] --> I[IngestionOrchestrator]
-  B[Wiki files data/wiki] --> I
-  C[(PostgreSQL)] --> I
-
-  I --> D[IngestedDocument]
-  D --> E[ChunkingOrchestrator]
-
-  E --> F[PDF Pragmatic Chunker]
-  E --> G[Wiki Semantic Chunker]
-  E --> H[Database Chunker]
-
-  F --> J[ChunkVectorStoreService]
-  G --> J
-  H --> J
-
-  J --> K[(Redis Vector Store)]
-
-  Q[User Question] --> R[PromptOrchestrator]
-  R --> S[RetrievalService]
-  S --> K
-  K --> S
-  S --> T[ContextBuilder + GroundingPolicy]
-  T --> U[ChatService]
-  U --> V[ChatClient / LLM]
-  V --> W[Grounded Answer with Citations]
-```
+![Architecture Diagram](RAG_Flow.png)
 
 ## Project Structure
 
@@ -90,24 +63,29 @@ data/
 ## End-to-End Flow
 
 1. Ingestion
+
 - `KnowledgeLifecycleService` triggers ingest/delete operations.
 - `IngestionOrchestrator` reads from PDF/Wiki/DB.
 
 2. Chunking
+
 - `ChunkingOrchestrator` routes by source:
   - `PDF` -> `PdfPragmaticChunker`
   - `WIKI` -> `WikiSemanticChunker`
   - `DB` -> `DatabaseChunker`
 
 3. Vector Storage
+
 - `ChunkVectorStoreService.store(...)` converts chunks to Spring AI `Document` and calls `vectorStore.add(...)`.
 - `RedisVectorStore` internally uses the configured `EmbeddingModel` to create embeddings and stores vectors + metadata in Redis.
 
 4. Retrieval
+
 - `RetrievalService.retrieve(query)` performs vector similarity search.
 - Applies domain filters (for example DB visibility and effective date checks).
 
 5. Prompting and Answer
+
 - `PromptOrchestrator` builds context + grounding rules + system instructions.
 - `ChatService` sends final prompt to LLM via `ChatClient`.
 - Response is returned by `/api/chat`.
@@ -119,7 +97,7 @@ data/
 - Docker Desktop running
 - Java 17+
 - Gradle wrapper (`./gradlew`)
-- OpenAI API key
+- Ollama installed locally
 
 ### 2. Start Redis Stack and PostgreSQL
 
@@ -146,15 +124,21 @@ cat data/db/schema.sql | docker exec -i rag-postgres psql -U nexa -d nexacorp_kn
 cat data/db/data.sql | docker exec -i rag-postgres psql -U nexa -d nexacorp_knowledge
 ```
 
-### 4. Configure environment variables
+### 4. Start Ollama and pull models
 
 ```bash
-export OPENAI_API_KEY="your_openai_key"
+ollama serve
+ollama pull llama3.2
+ollama pull nomic-embed-text
 ```
 
 Application defaults in `src/main/resources/application.properties`:
+
 - PostgreSQL: `localhost:5432`, DB `nexacorp_knowledge`, user/pass `nexa/nexa`
 - Redis: `localhost:6379`
+- Ollama: `http://localhost:11434`
+- Chat model: `llama3.2`
+- Embedding model: `nomic-embed-text`
 
 ### 5. Run the application
 
@@ -197,6 +181,7 @@ curl -X POST http://localhost:8080/api/admin/lifecycle/ingest \
 ```
 
 Examples for `sourceType`:
+
 - `PDF` with file name from `data/pdfs`
 - `WIKI` with file name from `data/wiki`
 - `DATABASE` with table name: `faqs` or `release_notes` or `announcements`
@@ -259,13 +244,16 @@ SCAN 0 MATCH * COUNT 100
 
 1. Open DBeaver -> New Database Connection -> PostgreSQL
 2. Connection details:
+
 - Host: `localhost`
 - Port: `5432`
 - Database: `nexacorp_knowledge`
 - Username: `nexa`
 - Password: `nexa`
+
 3. Test Connection -> Finish
 4. Verify tables:
+
 - `faqs`
 - `release_notes`
 - `announcements`
@@ -279,6 +267,7 @@ Run tests:
 ```
 
 Current Gradle test memory config in this project:
+
 - `-Xmx1g`
 - `-Xms512m`
 
@@ -295,11 +284,17 @@ Current Gradle test memory config in this project:
 ### 1. SSL handshake error to model provider
 
 Symptom:
+
 - `SSLHandshakeException`
 - `PKIX path building failed`
 
 Typical cause:
+
 - Missing corporate proxy/root CA in JVM truststore.
+
+Note:
+
+- This issue is generally avoided with local Ollama usage because no external HTTPS model call is required.
 
 ### 2. Redis index/schema concerns
 
